@@ -12,6 +12,7 @@ from fastmcp import FastMCP
 
 from . import editor
 from .config import PDFConfig
+from .path_compat import translate_paths
 
 
 def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
@@ -22,6 +23,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
     """
 
     @mcp.tool()
+    @translate_paths(inputs=["image_paths", "output_path"], outputs=["output_path"])
     def pdf_from_images(
         image_paths: list[str],
         output_path: str,
@@ -66,6 +68,10 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             }
 
     @mcp.tool()
+    @translate_paths(
+        inputs=["source", "destination"],
+        outputs=["source", "destination"],
+    )
     def pdf_rename(
         source: str,
         destination: str,
@@ -96,6 +102,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["input_paths", "output_path"], outputs=["output_path"])
     def pdf_merge(
         input_paths: list[str],
         output_path: str,
@@ -125,6 +132,10 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(
+        inputs=["source", "output_dir"],
+        outputs=["output_files"],
+    )
     def pdf_split(
         source: str,
         output_dir: str,
@@ -162,6 +173,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_extract_pages(
         source: str,
         page_spec: str,
@@ -194,6 +206,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_remove_pages(
         source: str,
         page_spec: str,
@@ -225,6 +238,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_rotate_pages(
         source: str,
         page_spec: str,
@@ -260,6 +274,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_compress(
         source: str,
         output_path: str,
@@ -305,6 +320,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_ocr(
         source: str,
         output_path: str,
@@ -348,6 +364,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_add_page_numbers(
         source: str,
         output_path: str,
@@ -382,6 +399,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             return {"error": str(exc), "error_type": type(exc).__name__}
 
     @mcp.tool()
+    @translate_paths(inputs=["source", "output_path"], outputs=["output_path"])
     def pdf_add_watermark(
         source: str,
         output_path: str,

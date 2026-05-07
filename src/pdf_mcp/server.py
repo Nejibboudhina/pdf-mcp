@@ -21,6 +21,7 @@ from fastmcp.utilities.types import Image
 from .cache import PDFCache
 from .config import PDFConfig
 from .edit_tools import register_edit_tools
+from .path_compat import to_posix
 from .extractor import (
     check_tesseract_available,
     estimate_tokens,
@@ -76,11 +77,16 @@ def _resolve_path(source: str) -> str:
     Resolve source to local file path.
 
     Handles:
+    - Windows-form paths (`C:\\X`, `C:/X`, `\\\\?\\C:\\X`, `\\\\wsl$\\<distro>\\X`),
+      auto-translated to POSIX so callers running on Windows can pass paths
+      verbatim. POSIX paths pass through unchanged.
     - Local paths (absolute and relative)
     - URLs (downloads to local cache)
 
     Security: Resolves symlinks and blocks path traversal attempts.
     """
+    source = to_posix(source)
+
     if url_fetcher.is_url(source):
         try:
             local_path = url_fetcher.fetch(source)

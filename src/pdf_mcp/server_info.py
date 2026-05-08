@@ -20,6 +20,7 @@ import subprocess
 from importlib import metadata
 from typing import Any
 
+from . import jobs
 from .path_compat import visible_filesystem_roots
 from .transfer import DEFAULT_TTL_SECONDS, inbox_dir, max_upload_bytes
 
@@ -154,6 +155,22 @@ def build_server_info() -> dict[str, Any]:
             "upload_tool": "pdf_upload",
             "download_tool": "pdf_download",
         },
+        "async_jobs": {
+            "available": True,
+            "submit_tool": "pdf_job_submit",
+            "status_tool": "pdf_job_status",
+            "list_tool": "pdf_job_list",
+            "cancel_tool": "pdf_job_cancel",
+            "clean_tool": "pdf_job_clean",
+            "supported_operations": [
+                "ocr_pdf",
+                "ocr_pdfs_batch",
+                "compress_pdf",
+                "compress_pdfs_batch",
+            ],
+            "max_concurrent": jobs.get_manager().max_concurrent,
+            "retention_seconds": jobs.DEFAULT_RETENTION_SECONDS,
+        },
         "hints": [
             "Paths in any form work: POSIX (/home/...), Windows (C:\\Users\\...), "
             "WSL UNC (\\\\wsl$\\<distro>\\...), or HTTPS URL. Server auto-translates.",
@@ -164,6 +181,9 @@ def build_server_info() -> dict[str, Any]:
             "server's filesystem directly.",
             "pdf_ocr defaults to ara+fra+eng (Tunisian legal docs). Override via "
             "the `languages` parameter.",
+            "For OCR on 5+ MB scans, force-OCR rebuilds, or large batches: use "
+            "pdf_job_submit('ocr_pdf', params) and poll with pdf_job_status(job_id) "
+            "instead of calling pdf_ocr directly. Avoids MCP transport timeouts.",
             "Use the standard MCP tools/list RPC to enumerate all available tools.",
         ],
     }

@@ -78,9 +78,21 @@ class TestBuildServerInfo:
             "path_translation",
             "ocr",
             "transfer",
+            "async_jobs",
             "hints",
         ):
             assert key in info, f"missing top-level key: {key}"
+
+    def test_async_jobs_subkeys(self):
+        info = server_info.build_server_info()
+        aj = info["async_jobs"]
+        assert aj["available"] is True
+        assert aj["submit_tool"] == "pdf_job_submit"
+        assert aj["status_tool"] == "pdf_job_status"
+        assert "ocr_pdf" in aj["supported_operations"]
+        assert "ocr_pdfs_batch" in aj["supported_operations"]
+        assert isinstance(aj["max_concurrent"], int)
+        assert aj["max_concurrent"] >= 1
 
     def test_filesystem_subkeys(self):
         info = server_info.build_server_info()

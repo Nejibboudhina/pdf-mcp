@@ -19,9 +19,11 @@ from fastmcp import FastMCP
 from fastmcp.utilities.types import Image
 
 from .cache import PDFCache
+from . import transfer
 from .config import PDFConfig
 from .edit_tools import register_edit_tools
 from .path_compat import not_found_hint, to_posix
+from .transfer_tools import register_transfer_tools
 from .extractor import (
     check_tesseract_available,
     estimate_tokens,
@@ -70,6 +72,17 @@ url_fetcher = URLFetcher(config=pdf_config)
 
 # Register PDF editing tools (creation/manipulation)
 register_edit_tools(mcp, pdf_config)
+
+# Register sandbox-to-server transfer tools (pdf_upload, pdf_download)
+register_transfer_tools(mcp)
+
+# Sweep the upload inbox of files older than 24 h. Cheap (~10 ms) and
+# safe to repeat on every startup; no daemon required.
+try:
+    transfer.cleanup_inbox()
+except OSError:
+    # Inbox dir may not be writable in some test environments — ignore.
+    pass
 
 
 def _resolve_path(source: str) -> str:

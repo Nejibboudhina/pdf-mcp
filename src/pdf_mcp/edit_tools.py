@@ -12,7 +12,49 @@ from fastmcp import FastMCP
 
 from . import editor
 from .config import PDFConfig
-from .path_compat import translate_paths
+from .path_compat import looks_windows, to_posix, to_windows, translate_paths
+
+
+def _translate_jobs_in(jobs: Any) -> tuple[Any, bool]:
+    """Translate Windows-form paths to POSIX inside each job dict.
+
+    Returns the translated jobs list (or the original if not a list)
+    and a bool indicating whether any path was Windows-form (so the
+    caller knows to round-trip output paths).
+    """
+    if not isinstance(jobs, list):
+        return jobs, False
+    had_windows = False
+    out = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            out.append(job)
+            continue
+        new_job = dict(job)
+        for key in ("source", "output_path"):
+            v = new_job.get(key)
+            if isinstance(v, str):
+                if looks_windows(v):
+                    had_windows = True
+                new_job[key] = to_posix(v)
+        out.append(new_job)
+    return out, had_windows
+
+
+def _translate_results_out(result: dict, keys: tuple[str, ...]) -> dict:
+    """Convert /mnt/<drive>/... back to Windows form for given keys in
+    each per-job result dict. Used when the caller's input was Windows-form.
+    """
+    if not isinstance(result, dict) or "results" not in result:
+        return result
+    for r in result["results"]:
+        if not isinstance(r, dict):
+            continue
+        for key in keys:
+            v = r.get(key)
+            if isinstance(v, str):
+                r[key] = to_windows(v)
+    return result
 
 
 def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
@@ -327,6 +369,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
         languages: str = "ara+fra+eng",
         force_ocr: bool = False,
         overwrite: bool = False,
+        preserve_metadata: bool = True,
     ) -> dict[str, Any]:
         """
         Run OCR on a PDF using ocrmypdf.
@@ -341,9 +384,15 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
                 (e.g. 'ara+fra+eng', 'eng', 'fra').
             force_ocr: Re-OCR pages that already contain text.
             overwrite: If False (default), raises if output_path exists.
+            preserve_metadata: If True (default), restore the original
+                PDF's creator/producer fields after OCR. Useful for
+                legal traceability when the original tool (e.g. NAPS2)
+                must remain identifiable. Set False to keep ocrmypdf's
+                own creator/producer stamps.
 
         Returns:
-            - languages, force_ocr, output_path, size_bytes
+            - languages, force_ocr, preserve_metadata, output_path, size_bytes
+            - metadata_preserved: bool — whether restore actually succeeded
             - ocrmypdf_exit_code (0 = clean, 6 = OK with warnings)
         """
         try:
@@ -354,6 +403,7 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
                 languages=languages,
                 force_ocr=force_ocr,
                 overwrite=overwrite,
+                preserve_metadata=preserve_metadata,
             )
         except (
             ValueError,
@@ -435,3 +485,113 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
             )
         except (ValueError, FileNotFoundError, FileExistsError) as exc:
             return {"error": str(exc), "error_type": type(exc).__name__}
+
+    @mcp.tool()
+    def pdf_ocr_batch(
+        jobs: list[dict[str, str]],
+        languages: str = "ara+fra+eng",
+        force_ocr: bool = False,
+        overwrite: bool = False,
+        preserve_metadata: bool = True,
+        continue_on_error: bool = True,
+    ) -> dict[str, Any]:
+        """
+        OCR a list of PDFs in one call. One appel au lieu de N — utile
+        sur des dossiers volumineux (cf. retours juridiques).
+
+        Each job dict must have ``source`` and ``output_path`` keys
+        (both strings, both required). Per-job options aren't supported;
+        if you need different ``languages`` for different files, split
+        into multiple batches.
+
+        Per-job errors are captured (not raised) so partial-success
+        state is visible. Set continue_on_error=False to stop at the
+        first failure.
+
+        Windows-form paths (`C:\\...`) are auto-translated inside each
+        job, just like single-tool calls.
+
+        Args:
+            jobs: e.g. [{"source": "C:\\X\\a.pdf",
+                         "output_path": "C:\\X\\a_ocr.pdf"}, ...]
+            languages: tesseract codes joined with '+'. Default
+                'ara+fra+eng'. Applied to all jobs.
+            force_ocr: re-OCR pages that already contain text (all jobs).
+            overwrite: replace existing output files (all jobs).
+            preserve_metadata: restore original creator/producer
+                post-OCR (all jobs). See pdf_ocr.
+            continue_on_error: keep going past failures.
+
+        Returns:
+            - total, succeeded, failed: aggregate counts.
+            - results: list[per-job dict]. status='ok' carries the same
+              fields as pdf_ocr; status='error' carries error +
+              error_type + source + output_path.
+        """
+        translated_jobs, had_windows = _translate_jobs_in(jobs)
+        try:
+            result = editor.ocr_pdfs_batch(
+                jobs=translated_jobs,
+                pdf_config=pdf_config,
+                languages=languages,
+                force_ocr=force_ocr,
+                overwrite=overwrite,
+                preserve_metadata=preserve_metadata,
+                continue_on_error=continue_on_error,
+            )
+        except (
+            ValueError,
+            FileNotFoundError,
+            FileExistsError,
+            RuntimeError,
+        ) as exc:
+            return {"error": str(exc), "error_type": type(exc).__name__}
+        if had_windows:
+            _translate_results_out(result, keys=("source", "output_path"))
+        return result
+
+    @mcp.tool()
+    def pdf_compress_batch(
+        jobs: list[dict[str, str]],
+        quality: str = "ebook",
+        overwrite: bool = False,
+        continue_on_error: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Compress a list of PDFs in one call.
+
+        Each job dict must have ``source`` and ``output_path``. Quality
+        profile applies to all jobs (same options as pdf_compress:
+        screen/ebook/printer/prepress/default). Per-job errors are
+        captured. Windows paths auto-translated.
+
+        Args:
+            jobs: e.g. [{"source": "a.pdf", "output_path": "a_c.pdf"}, ...]
+            quality: ghostscript profile (default 'ebook').
+            overwrite: replace existing outputs.
+            continue_on_error: keep going past failures.
+
+        Returns:
+            - total, succeeded, failed
+            - results: list[per-job dict] with the same fields as
+              pdf_compress on success; error info on failure.
+        """
+        translated_jobs, had_windows = _translate_jobs_in(jobs)
+        try:
+            result = editor.compress_pdfs_batch(
+                jobs=translated_jobs,
+                pdf_config=pdf_config,
+                quality=quality,
+                overwrite=overwrite,
+                continue_on_error=continue_on_error,
+            )
+        except (
+            ValueError,
+            FileNotFoundError,
+            FileExistsError,
+            RuntimeError,
+        ) as exc:
+            return {"error": str(exc), "error_type": type(exc).__name__}
+        if had_windows:
+            _translate_results_out(result, keys=("source", "output_path"))
+        return result

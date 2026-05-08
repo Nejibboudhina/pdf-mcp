@@ -453,14 +453,38 @@ def ocr_pdf(
     languages: str = "ara+fra+eng",
     force_ocr: bool = False,
     overwrite: bool = False,
+    preserve_metadata: bool = True,
 ) -> dict[str, Any]:
     """Run OCR on a PDF using ocrmypdf.
 
     Default languages 'ara+fra+eng' suit Tunisian legal documents.
     Set force_ocr=True to OCR even pages that already have text.
+
+    When preserve_metadata=True (default), the original PDF's
+    creator/producer fields are restored on the output (ocrmypdf
+    otherwise stamps itself, which can break legal traceability of
+    the originating tool e.g. NAPS2). title/author/subject/keywords
+    are preserved by ocrmypdf natively. Returns a
+    ``metadata_preserved`` flag in the result.
     """
     src = _resolve_pdf_input(source, pdf_config)
     output = _resolve_output_pdf(output_path, pdf_config, overwrite)
+
+    # Capture original creator/producer before ocrmypdf rewrites them.
+    original_creator: str | None = None
+    original_producer: str | None = None
+    if preserve_metadata:
+        try:
+            import pymupdf
+
+            with pymupdf.open(str(src)) as doc:
+                m = doc.metadata or {}
+                original_creator = m.get("creator", "") or ""
+                original_producer = m.get("producer", "") or ""
+        except Exception:
+            # Probe failure is non-fatal; OCR proceeds without preservation.
+            original_creator = None
+            original_producer = None
 
     cmd = ["ocrmypdf", "-l", languages]
     if force_ocr:
@@ -485,11 +509,31 @@ def ocr_pdf(
             f"{result.stderr.strip()}"
         )
 
+    # Restore creator/producer on the output. Non-fatal if it fails.
+    metadata_preserved = False
+    if preserve_metadata and (original_creator or original_producer):
+        try:
+            import pymupdf
+
+            with pymupdf.open(str(output)) as doc:
+                meta = dict(doc.metadata or {})
+                if original_creator:
+                    meta["creator"] = original_creator
+                if original_producer:
+                    meta["producer"] = original_producer
+                doc.set_metadata(meta)
+                doc.saveIncr()
+            metadata_preserved = True
+        except Exception:
+            metadata_preserved = False
+
     return {
         "source": str(src),
         "output_path": str(output),
         "languages": languages,
         "force_ocr": force_ocr,
+        "preserve_metadata": preserve_metadata,
+        "metadata_preserved": metadata_preserved,
         "size_bytes": output.stat().st_size,
         "ocrmypdf_exit_code": result.returncode,
     }
@@ -622,3 +666,145 @@ def add_watermark(
         "page_count": len(reader.pages),
         "size_bytes": output.stat().st_size,
     }
+
+
+# --- Batch helpers ---------------------------------------------------------
+
+# Job dicts for batch tools must have these required keys. Per-job
+# overrides (e.g. per-file languages) intentionally NOT supported in v1
+# to keep the API obvious; callers wanting that should split into
+# multiple batches.
+_BATCH_REQUIRED_KEYS = ("source", "output_path")
+
+
+def _validate_batch_jobs(jobs: Any) -> list[dict[str, str]]:
+    if not isinstance(jobs, list):
+        raise ValueError("jobs must be a list of dicts")
+    if not jobs:
+        raise ValueError("jobs must not be empty")
+    for i, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            raise ValueError(f"jobs[{i}] must be a dict, got {type(job).__name__}")
+        for key in _BATCH_REQUIRED_KEYS:
+            if key not in job or not isinstance(job[key], str) or not job[key]:
+                raise ValueError(
+                    f"jobs[{i}] missing or non-string '{key}'. "
+                    f"Required keys: {list(_BATCH_REQUIRED_KEYS)}."
+                )
+    return jobs
+
+
+def _run_batch(
+    jobs: list[dict[str, str]],
+    runner: Any,
+    *,
+    continue_on_error: bool,
+    error_classes: tuple[type[BaseException], ...] = (
+        ValueError,
+        FileNotFoundError,
+        FileExistsError,
+        RuntimeError,
+        NotADirectoryError,
+    ),
+) -> dict[str, Any]:
+    """
+    Run `runner(job)` for each job in sequence. Each runner call is
+    expected to return a dict on success or raise one of error_classes.
+
+    On error: the failure is captured in the per-job result. If
+    continue_on_error is False, the loop breaks (partial results
+    preserved). The function never re-raises — agents prefer a
+    structured summary over an exception envelope.
+    """
+    results: list[dict[str, Any]] = []
+    succeeded = 0
+    failed = 0
+    for i, job in enumerate(jobs):
+        try:
+            result = runner(job)
+            results.append({"index": i, "status": "ok", **result})
+            succeeded += 1
+        except error_classes as exc:
+            results.append(
+                {
+                    "index": i,
+                    "status": "error",
+                    "source": job.get("source"),
+                    "output_path": job.get("output_path"),
+                    "error": str(exc),
+                    "error_type": type(exc).__name__,
+                }
+            )
+            failed += 1
+            if not continue_on_error:
+                break
+    return {
+        "total": len(jobs),
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+    }
+
+
+def ocr_pdfs_batch(
+    jobs: list[dict[str, str]],
+    pdf_config: PDFConfig,
+    languages: str = "ara+fra+eng",
+    force_ocr: bool = False,
+    overwrite: bool = False,
+    preserve_metadata: bool = True,
+    continue_on_error: bool = True,
+) -> dict[str, Any]:
+    """
+    Run OCR on multiple PDFs sequentially.
+
+    Each job dict must have ``source`` and ``output_path``. Shared options
+    (languages, force_ocr, overwrite, preserve_metadata) apply to every
+    job. Per-job overrides aren't supported — split into multiple batches
+    if you need different options per file.
+
+    Returns aggregate + per-job results. Errors on individual jobs are
+    captured (not raised) so agents see partial-success state.
+    """
+    jobs = _validate_batch_jobs(jobs)
+
+    def runner(job: dict[str, str]) -> dict[str, Any]:
+        return ocr_pdf(
+            source=job["source"],
+            output_path=job["output_path"],
+            pdf_config=pdf_config,
+            languages=languages,
+            force_ocr=force_ocr,
+            overwrite=overwrite,
+            preserve_metadata=preserve_metadata,
+        )
+
+    return _run_batch(jobs, runner, continue_on_error=continue_on_error)
+
+
+def compress_pdfs_batch(
+    jobs: list[dict[str, str]],
+    pdf_config: PDFConfig,
+    quality: str = "ebook",
+    overwrite: bool = False,
+    continue_on_error: bool = True,
+) -> dict[str, Any]:
+    """
+    Compress multiple PDFs sequentially.
+
+    Each job dict must have ``source`` and ``output_path``. Quality
+    profile and overwrite apply to all jobs. Returns aggregate +
+    per-job results.
+    """
+    jobs = _validate_batch_jobs(jobs)
+
+    def runner(job: dict[str, str]) -> dict[str, Any]:
+        return compress_pdf(
+            source=job["source"],
+            output_path=job["output_path"],
+            pdf_config=pdf_config,
+            quality=quality,
+            overwrite=overwrite,
+        )
+
+    return _run_batch(jobs, runner, continue_on_error=continue_on_error)

@@ -402,3 +402,246 @@ class TestAddWatermark:
                 pdf_config,
                 opacity=2.0,
             )
+
+
+# --- Batch + preserve_metadata --------------------------------------
+
+@pytest.fixture
+def small_pdf_with_creator(tmp_path):
+    """5-page PDF whose creator metadata is set, for preservation tests."""
+    p = tmp_path / "with_creator.pdf"
+    doc = pymupdf.open()
+    for i in range(2):
+        page = doc.new_page()
+        page.insert_text((50, 50), f"Page {i + 1} content")
+    doc.set_metadata(
+        {
+            "title": "Original Title",
+            "author": "Original Author",
+            "creator": "NAPS2",
+            "producer": "OriginalProducer 1.0",
+        }
+    )
+    doc.save(str(p))
+    doc.close()
+    return str(p)
+
+
+@pytest.fixture
+def two_small_pdfs(tmp_path):
+    """Two small text-bearing PDFs for batch tests."""
+    paths = []
+    for name in ("doc_a.pdf", "doc_b.pdf"):
+        p = tmp_path / name
+        doc = pymupdf.open()
+        for i in range(2):
+            page = doc.new_page()
+            page.insert_text((50, 50), f"{name} page {i + 1}")
+        doc.save(str(p))
+        doc.close()
+        paths.append(str(p))
+    return paths
+
+
+@pytest.mark.integration
+class TestOcrPdfPreserveMetadata:
+    def test_default_preserves_creator_and_producer(
+        self, small_pdf_with_creator, tmp_path, pdf_config
+    ):
+        out = tmp_path / "ocred.pdf"
+        result = ocr_pdf(
+            small_pdf_with_creator,
+            str(out),
+            pdf_config,
+            languages="eng",
+        )
+        assert result["preserve_metadata"] is True
+        assert result["metadata_preserved"] is True
+        assert Path(out).exists()
+        with pymupdf.open(str(out)) as doc:
+            assert doc.metadata["creator"] == "NAPS2"
+            assert doc.metadata["producer"] == "OriginalProducer 1.0"
+            # Title/author preserved by ocrmypdf natively.
+            assert doc.metadata["title"] == "Original Title"
+            assert doc.metadata["author"] == "Original Author"
+
+    def test_disabled_lets_ocrmypdf_stamp(
+        self, small_pdf_with_creator, tmp_path, pdf_config
+    ):
+        out = tmp_path / "stamped.pdf"
+        result = ocr_pdf(
+            small_pdf_with_creator,
+            str(out),
+            pdf_config,
+            languages="eng",
+            preserve_metadata=False,
+        )
+        assert result["preserve_metadata"] is False
+        assert result["metadata_preserved"] is False
+        with pymupdf.open(str(out)) as doc:
+            # ocrmypdf stamps the creator field with its identification
+            # (e.g. "ocrmypdf 13.4 / Tesseract OCR-PDF 4.1.1"). The
+            # original "NAPS2" is gone unless preserve_metadata=True.
+            creator = (doc.metadata.get("creator") or "").lower()
+            assert "ocrmypdf" in creator
+            assert "naps2" not in creator
+
+    def test_returns_metadata_preserved_flag(
+        self, small_pdf, tmp_path, pdf_config
+    ):
+        # Even when source has no creator/producer set, the call should
+        # complete cleanly. metadata_preserved may be True or False
+        # depending on whether the source had any non-empty fields, but
+        # the key must exist and be a bool.
+        out = tmp_path / "no_meta_ocr.pdf"
+        result = ocr_pdf(small_pdf, str(out), pdf_config, languages="eng")
+        assert "metadata_preserved" in result
+        assert isinstance(result["metadata_preserved"], bool)
+
+
+class TestValidateBatchJobs:
+    def test_accepts_valid_jobs(self):
+        from pdf_mcp.editor import _validate_batch_jobs
+
+        jobs = [
+            {"source": "/a.pdf", "output_path": "/a_out.pdf"},
+            {"source": "/b.pdf", "output_path": "/b_out.pdf"},
+        ]
+        assert _validate_batch_jobs(jobs) is jobs
+
+    def test_rejects_non_list(self):
+        from pdf_mcp.editor import _validate_batch_jobs
+
+        with pytest.raises(ValueError, match="must be a list"):
+            _validate_batch_jobs("not a list")
+
+    def test_rejects_empty_list(self):
+        from pdf_mcp.editor import _validate_batch_jobs
+
+        with pytest.raises(ValueError, match="must not be empty"):
+            _validate_batch_jobs([])
+
+    def test_rejects_non_dict_job(self):
+        from pdf_mcp.editor import _validate_batch_jobs
+
+        with pytest.raises(ValueError, match=r"jobs\[0\] must be a dict"):
+            _validate_batch_jobs(["not a dict"])
+
+    def test_rejects_missing_keys(self):
+        from pdf_mcp.editor import _validate_batch_jobs
+
+        with pytest.raises(ValueError, match="missing or non-string"):
+            _validate_batch_jobs([{"source": "/a.pdf"}])  # no output_path
+
+    def test_rejects_empty_string_value(self):
+        from pdf_mcp.editor import _validate_batch_jobs
+
+        with pytest.raises(ValueError, match="missing or non-string"):
+            _validate_batch_jobs(
+                [{"source": "", "output_path": "/o.pdf"}]
+            )
+
+
+@pytest.mark.integration
+class TestOcrPdfsBatch:
+    def test_basic_two_jobs(
+        self, two_small_pdfs, tmp_path, pdf_config
+    ):
+        from pdf_mcp.editor import ocr_pdfs_batch
+
+        a, b = two_small_pdfs
+        jobs = [
+            {"source": a, "output_path": str(tmp_path / "a_ocr.pdf")},
+            {"source": b, "output_path": str(tmp_path / "b_ocr.pdf")},
+        ]
+        result = ocr_pdfs_batch(jobs, pdf_config, languages="eng")
+        assert result["total"] == 2
+        assert result["succeeded"] == 2
+        assert result["failed"] == 0
+        assert all(r["status"] == "ok" for r in result["results"])
+        assert (tmp_path / "a_ocr.pdf").exists()
+        assert (tmp_path / "b_ocr.pdf").exists()
+
+    def test_continues_on_error(
+        self, two_small_pdfs, tmp_path, pdf_config
+    ):
+        from pdf_mcp.editor import ocr_pdfs_batch
+
+        a, _ = two_small_pdfs
+        jobs = [
+            {
+                "source": "/nonexistent/missing.pdf",
+                "output_path": str(tmp_path / "x.pdf"),
+            },
+            {"source": a, "output_path": str(tmp_path / "a_ocr.pdf")},
+        ]
+        result = ocr_pdfs_batch(jobs, pdf_config, languages="eng")
+        assert result["total"] == 2
+        assert result["succeeded"] == 1
+        assert result["failed"] == 1
+        assert result["results"][0]["status"] == "error"
+        assert result["results"][0]["index"] == 0
+        assert "missing.pdf" in result["results"][0]["source"]
+        assert result["results"][1]["status"] == "ok"
+
+    def test_stop_on_first_error(
+        self, two_small_pdfs, tmp_path, pdf_config
+    ):
+        from pdf_mcp.editor import ocr_pdfs_batch
+
+        a, _ = two_small_pdfs
+        jobs = [
+            {
+                "source": "/nonexistent/missing.pdf",
+                "output_path": str(tmp_path / "x.pdf"),
+            },
+            {"source": a, "output_path": str(tmp_path / "a_ocr.pdf")},
+        ]
+        result = ocr_pdfs_batch(
+            jobs, pdf_config, languages="eng", continue_on_error=False
+        )
+        assert result["total"] == 2
+        assert result["succeeded"] == 0
+        assert result["failed"] == 1
+        # Second job not attempted; result list contains only the failure.
+        assert len(result["results"]) == 1
+
+    def test_validation_error_propagates(self, pdf_config):
+        from pdf_mcp.editor import ocr_pdfs_batch
+
+        with pytest.raises(ValueError, match="must not be empty"):
+            ocr_pdfs_batch([], pdf_config)
+
+
+@pytest.mark.integration
+class TestCompressPdfsBatch:
+    def test_basic_two_jobs(
+        self, two_small_pdfs, tmp_path, pdf_config
+    ):
+        from pdf_mcp.editor import compress_pdfs_batch
+
+        a, b = two_small_pdfs
+        jobs = [
+            {"source": a, "output_path": str(tmp_path / "a_c.pdf")},
+            {"source": b, "output_path": str(tmp_path / "b_c.pdf")},
+        ]
+        result = compress_pdfs_batch(jobs, pdf_config, quality="ebook")
+        assert result["total"] == 2
+        assert result["succeeded"] == 2
+        for r in result["results"]:
+            assert r["status"] == "ok"
+            assert r["quality_profile"] == "ebook"
+
+    def test_invalid_quality_caught_per_job(
+        self, two_small_pdfs, tmp_path, pdf_config
+    ):
+        from pdf_mcp.editor import compress_pdfs_batch
+
+        a, _ = two_small_pdfs
+        jobs = [
+            {"source": a, "output_path": str(tmp_path / "a_c.pdf")},
+        ]
+        result = compress_pdfs_batch(jobs, pdf_config, quality="bogus")
+        assert result["failed"] == 1
+        assert result["results"][0]["status"] == "error"
+        assert "quality" in result["results"][0]["error"].lower()

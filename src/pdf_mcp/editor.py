@@ -6,6 +6,7 @@ for read-side operations.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from io import BytesIO
 from pathlib import Path
@@ -14,6 +15,60 @@ from typing import Any
 from .config import PDFConfig
 from .extractor import parse_page_range
 from .path_compat import not_found_hint
+
+
+def _ocr_jobs_cap() -> int:
+    """
+    Number of parallel ocrmypdf workers to allow per OCR call.
+
+    Default: leave one core free for the pdf-mcp stdio thread so the
+    MCP transport can keep responding to heartbeats while OCR is
+    running. Without this cap, ocrmypdf saturates all cores and Claude
+    Desktop disconnects the server under sustained load (1+ min on
+    100+ page scans), losing in-memory job state.
+
+    Override via PDF_MCP_OCR_JOBS env var (e.g. set to "1" for tightest
+    latency, or to ``cpu_count`` to disable the cap).
+    """
+    override = os.environ.get("PDF_MCP_OCR_JOBS")
+    if override:
+        try:
+            v = int(override)
+            return max(1, v)
+        except ValueError:
+            pass
+    cores = os.cpu_count() or 2
+    return max(1, cores - 1)
+
+
+def _subprocess_timeout(env_var: str, default_seconds: int) -> int | None:
+    """
+    Resolve a subprocess timeout (in seconds) from an env var.
+
+    Returns None ("no timeout") for any of {"0", "none", "off", ""}.
+    Returns the default if the env var is unset or unparseable.
+
+    The default values are intentionally generous (hours) — the
+    underlying tools (ocrmypdf, ghostscript) can legitimately run for
+    a long time on large scans. Callers wanting tighter SLAs should
+    use the async job tools (pdf_job_submit + pdf_job_cancel) rather
+    than rely on subprocess.run timing out.
+    """
+    val = os.environ.get(env_var)
+    if val is None:
+        return default_seconds
+    if val.strip().lower() in ("0", "none", "off", ""):
+        return None
+    try:
+        v = int(val)
+        return v if v > 0 else None
+    except ValueError:
+        return default_seconds
+
+
+# Generous defaults — 4 h for OCR, 2 h for compression. Override via env.
+DEFAULT_OCR_TIMEOUT_SECONDS = 4 * 60 * 60
+DEFAULT_COMPRESS_TIMEOUT_SECONDS = 2 * 60 * 60
 
 SUPPORTED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
 COMPRESS_QUALITIES = {"screen", "ebook", "printer", "prepress", "default"}
@@ -418,7 +473,12 @@ def compress_pdf(
     ]
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=300
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=_subprocess_timeout(
+                "PDF_MCP_COMPRESS_TIMEOUT", DEFAULT_COMPRESS_TIMEOUT_SECONDS
+            ),
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
@@ -486,7 +546,11 @@ def ocr_pdf(
             original_creator = None
             original_producer = None
 
-    cmd = ["ocrmypdf", "-l", languages]
+    cmd = [
+        "ocrmypdf",
+        "-l", languages,
+        "--jobs", str(_ocr_jobs_cap()),
+    ]
     if force_ocr:
         cmd.append("--force-ocr")
     else:
@@ -495,7 +559,12 @@ def ocr_pdf(
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=600
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=_subprocess_timeout(
+                "PDF_MCP_OCR_TIMEOUT", DEFAULT_OCR_TIMEOUT_SECONDS
+            ),
         )
     except FileNotFoundError as exc:
         raise RuntimeError(

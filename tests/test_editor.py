@@ -404,6 +404,98 @@ class TestAddWatermark:
             )
 
 
+# --- OCR jobs cap (CPU oversubscription guard) ----------------------
+
+class TestOcrJobsCap:
+    def test_default_leaves_one_core_free(self, monkeypatch):
+        from pdf_mcp.editor import _ocr_jobs_cap
+
+        monkeypatch.delenv("PDF_MCP_OCR_JOBS", raising=False)
+        cap = _ocr_jobs_cap()
+        cores = __import__("os").cpu_count() or 2
+        assert cap == max(1, cores - 1)
+
+    def test_minimum_is_one(self, monkeypatch):
+        from pdf_mcp.editor import _ocr_jobs_cap
+
+        # Even on a 1-core machine the cap must be >= 1 (not 0).
+        monkeypatch.delenv("PDF_MCP_OCR_JOBS", raising=False)
+        monkeypatch.setattr("os.cpu_count", lambda: 1)
+        assert _ocr_jobs_cap() == 1
+
+    def test_env_override_respected(self, monkeypatch):
+        from pdf_mcp.editor import _ocr_jobs_cap
+
+        monkeypatch.setenv("PDF_MCP_OCR_JOBS", "1")
+        assert _ocr_jobs_cap() == 1
+        monkeypatch.setenv("PDF_MCP_OCR_JOBS", "8")
+        assert _ocr_jobs_cap() == 8
+
+    def test_env_override_clamped_to_min_one(self, monkeypatch):
+        from pdf_mcp.editor import _ocr_jobs_cap
+
+        monkeypatch.setenv("PDF_MCP_OCR_JOBS", "0")
+        assert _ocr_jobs_cap() == 1
+        monkeypatch.setenv("PDF_MCP_OCR_JOBS", "-5")
+        assert _ocr_jobs_cap() == 1
+
+    def test_env_override_invalid_falls_back_to_default(self, monkeypatch):
+        from pdf_mcp.editor import _ocr_jobs_cap
+
+        monkeypatch.setenv("PDF_MCP_OCR_JOBS", "not a number")
+        cores = __import__("os").cpu_count() or 2
+        assert _ocr_jobs_cap() == max(1, cores - 1)
+
+
+class TestSubprocessTimeout:
+    def test_returns_default_when_unset(self, monkeypatch):
+        from pdf_mcp.editor import _subprocess_timeout
+
+        monkeypatch.delenv("FOO_TIMEOUT", raising=False)
+        assert _subprocess_timeout("FOO_TIMEOUT", 600) == 600
+
+    def test_returns_int_from_env(self, monkeypatch):
+        from pdf_mcp.editor import _subprocess_timeout
+
+        monkeypatch.setenv("FOO_TIMEOUT", "3600")
+        assert _subprocess_timeout("FOO_TIMEOUT", 600) == 3600
+
+    def test_zero_means_no_timeout(self, monkeypatch):
+        from pdf_mcp.editor import _subprocess_timeout
+
+        monkeypatch.setenv("FOO_TIMEOUT", "0")
+        assert _subprocess_timeout("FOO_TIMEOUT", 600) is None
+
+    def test_keywords_mean_no_timeout(self, monkeypatch):
+        from pdf_mcp.editor import _subprocess_timeout
+
+        for val in ("none", "NONE", "off", "Off", ""):
+            monkeypatch.setenv("FOO_TIMEOUT", val)
+            assert _subprocess_timeout("FOO_TIMEOUT", 600) is None
+
+    def test_negative_means_no_timeout(self, monkeypatch):
+        from pdf_mcp.editor import _subprocess_timeout
+
+        monkeypatch.setenv("FOO_TIMEOUT", "-1")
+        assert _subprocess_timeout("FOO_TIMEOUT", 600) is None
+
+    def test_invalid_falls_back_to_default(self, monkeypatch):
+        from pdf_mcp.editor import _subprocess_timeout
+
+        monkeypatch.setenv("FOO_TIMEOUT", "not a number")
+        assert _subprocess_timeout("FOO_TIMEOUT", 600) == 600
+
+    def test_default_ocr_timeout_is_4_hours(self):
+        from pdf_mcp.editor import DEFAULT_OCR_TIMEOUT_SECONDS
+
+        assert DEFAULT_OCR_TIMEOUT_SECONDS == 4 * 60 * 60
+
+    def test_default_compress_timeout_is_2_hours(self):
+        from pdf_mcp.editor import DEFAULT_COMPRESS_TIMEOUT_SECONDS
+
+        assert DEFAULT_COMPRESS_TIMEOUT_SECONDS == 2 * 60 * 60
+
+
 # --- Batch + preserve_metadata --------------------------------------
 
 @pytest.fixture

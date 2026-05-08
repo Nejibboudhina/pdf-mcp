@@ -21,6 +21,7 @@ from importlib import metadata
 from typing import Any
 
 from . import jobs
+from .editor import _ocr_jobs_cap
 from .path_compat import visible_filesystem_roots
 from .transfer import DEFAULT_TTL_SECONDS, inbox_dir, max_upload_bytes
 
@@ -147,6 +148,8 @@ def build_server_info() -> dict[str, Any]:
             "languages_installed": tess["languages"],
             "default_languages": "ara+fra+eng",
             "ocrmypdf_version": ocrmypdf_ver,
+            "parallel_jobs_per_call": _ocr_jobs_cap(),
+            "parallel_jobs_env_override": "PDF_MCP_OCR_JOBS",
         },
         "transfer": {
             "inbox_dir": str(inbox_dir()),

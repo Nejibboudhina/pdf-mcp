@@ -123,9 +123,14 @@ class TestBuildServerInfo:
             "languages_installed",
             "default_languages",
             "ocrmypdf_version",
+            "parallel_jobs_per_call",
+            "parallel_jobs_env_override",
         ):
             assert key in ocr
         assert ocr["default_languages"] == "ara+fra+eng"
+        assert isinstance(ocr["parallel_jobs_per_call"], int)
+        assert ocr["parallel_jobs_per_call"] >= 1
+        assert ocr["parallel_jobs_env_override"] == "PDF_MCP_OCR_JOBS"
 
     def test_transfer_subkeys(self):
         info = server_info.build_server_info()

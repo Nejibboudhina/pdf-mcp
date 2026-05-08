@@ -2,9 +2,11 @@
 
 from pdf_mcp.path_compat import (
     looks_windows,
+    not_found_hint,
     to_posix,
     to_windows,
     translate_paths,
+    visible_filesystem_roots,
 )
 
 
@@ -197,3 +199,67 @@ class TestTranslatePathsDecorator:
             return path
 
         assert my_tool.__name__ == "my_tool"
+
+
+class TestVisibleFilesystemRoots:
+    def test_returns_list_of_strings(self):
+        roots = visible_filesystem_roots()
+        assert isinstance(roots, list)
+        for r in roots:
+            assert isinstance(r, str)
+
+    def test_includes_existing_roots(self):
+        # On any Linux system /tmp exists; on WSL /home does too.
+        roots = visible_filesystem_roots()
+        # At least one of the candidates should be present in any Linux env.
+        assert any(r in roots for r in ("/home", "/tmp", "/opt"))
+
+    def test_does_not_include_garbage(self):
+        for r in visible_filesystem_roots():
+            # All discovered roots must actually exist as directories.
+            import os
+            assert os.path.isdir(r), f"{r} reported but not a real dir"
+
+
+class TestNotFoundHint:
+    def test_first_line_capitalized(self):
+        msg = not_found_hint("/some/path", kind="image")
+        assert msg.splitlines()[0] == "Image not found: /some/path"
+
+    def test_pdf_kind(self):
+        msg = not_found_hint("X.pdf", kind="PDF")
+        assert msg.splitlines()[0].startswith("PDF not found:")
+
+    def test_default_kind_is_file(self):
+        msg = not_found_hint("/x")
+        assert msg.startswith("File not found:")
+
+    def test_includes_resolved_when_different(self):
+        msg = not_found_hint("C:\\X.pdf", resolved="/mnt/c/X.pdf", kind="PDF")
+        assert "resolved to: /mnt/c/X.pdf" in msg
+
+    def test_omits_resolved_when_same(self):
+        msg = not_found_hint("/home/x.pdf", resolved="/home/x.pdf", kind="PDF")
+        assert "resolved to:" not in msg
+
+    def test_lists_visible_roots(self):
+        msg = not_found_hint("/x", kind="file")
+        assert "Server-visible roots:" in msg
+
+    def test_mentions_three_escape_hatches(self):
+        msg = not_found_hint("/x", kind="file")
+        assert "Windows path" in msg
+        assert "HTTPS URL" in msg
+        assert "visible roots" in msg
+
+    def test_compat_with_existing_match_image_not_found(self):
+        # tests/test_editor.py uses pytest.raises(..., match="Image not found")
+        msg = not_found_hint("/x.png", kind="image")
+        import re
+        assert re.search("Image not found", msg)
+
+    def test_compat_with_existing_match_parent_directory(self):
+        # tests/test_editor.py uses pytest.raises(..., match="Parent directory")
+        msg = not_found_hint("/x", kind="parent directory")
+        import re
+        assert re.search("Parent directory", msg)

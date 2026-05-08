@@ -23,6 +23,7 @@ directions automatically. Read-side tools share a chokepoint in
 from __future__ import annotations
 
 import functools
+import os
 import re
 from typing import Any, Callable, Sequence
 
@@ -107,6 +108,66 @@ def _any_windows(value: Any) -> bool:
         return any(looks_windows(v) for v in value)
     return False
 
+
+# --- Helpful error messages --------------------------------------------
+
+# Common server-side roots probed at error time (cheap, ~6 stat calls).
+_VISIBLE_ROOT_CANDIDATES = (
+    "/home",
+    "/mnt/c",
+    "/mnt/d",
+    "/mnt/e",
+    "/tmp",
+    "/opt",
+)
+
+
+def visible_filesystem_roots() -> list[str]:
+    """Return the subset of common server-side roots that actually exist."""
+    return [r for r in _VISIBLE_ROOT_CANDIDATES if os.path.isdir(r)]
+
+
+def not_found_hint(
+    original: str,
+    *,
+    resolved: str | None = None,
+    kind: str = "file",
+) -> str:
+    """
+    Build a diagnostic error message for a missing path.
+
+    Tells the caller (likely another AI agent in a different sandbox) why
+    its path isn't reachable, what the server CAN see, and three ways to
+    fix it. Used by ``FileNotFoundError`` sites in server.py and editor.py.
+
+    Args:
+        original: The path string the caller passed in.
+        resolved: The path after `to_posix` and `Path.resolve()`. Shown
+            only if it differs from ``original``.
+        kind: Noun for the leading line — "file", "image", "PDF",
+            "directory", "parent directory".
+    """
+    roots = ", ".join(visible_filesystem_roots()) or "(none discovered)"
+    display_kind = kind[:1].upper() + kind[1:] if kind else "File"
+    lines = [f"{display_kind} not found: {original}"]
+    if resolved and resolved != original:
+        lines.append(f"  resolved to: {resolved}")
+    lines.extend(
+        [
+            "",
+            "The pdf-mcp server runs in a separate filesystem from your client.",
+            f"Server-visible roots: {roots}",
+            "",
+            "Three ways to make a path reachable:",
+            "  - Pass a Windows path (e.g. C:\\Users\\...) — auto-translated",
+            "  - Pass an HTTPS URL — auto-downloaded by the server",
+            "  - Or place the file under one of the visible roots above",
+        ]
+    )
+    return "\n".join(lines)
+
+
+# --- Decorator ---------------------------------------------------------
 
 def translate_paths(
     inputs: Sequence[str],

@@ -13,6 +13,7 @@ from typing import Any
 
 from .config import PDFConfig
 from .extractor import parse_page_range
+from .path_compat import not_found_hint
 
 SUPPORTED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
 COMPRESS_QUALITIES = {"screen", "ebook", "printer", "prepress", "default"}
@@ -35,7 +36,9 @@ def _resolve_input_image(path: str, pdf_config: PDFConfig) -> Path:
         )
     pdf_config.check_path(str(resolved))
     if not resolved.exists():
-        raise FileNotFoundError(f"Image not found: {path}")
+        raise FileNotFoundError(
+            not_found_hint(path, resolved=str(resolved), kind="image")
+        )
     return resolved
 
 
@@ -54,7 +57,10 @@ def _resolve_output_pdf(
     pdf_config.check_path(str(resolved))
     if not resolved.parent.exists():
         raise FileNotFoundError(
-            f"Parent directory does not exist: {resolved.parent}"
+            not_found_hint(
+                str(resolved.parent),
+                kind="parent directory",
+            )
         )
     if resolved.exists() and not overwrite:
         raise FileExistsError(
@@ -126,7 +132,9 @@ def _resolve_pdf_input(path: str, pdf_config: PDFConfig) -> Path:
         )
     pdf_config.check_path(str(resolved))
     if not resolved.exists():
-        raise FileNotFoundError(f"PDF not found: {path}")
+        raise FileNotFoundError(
+            not_found_hint(path, resolved=str(resolved), kind="PDF")
+        )
     return resolved
 
 
@@ -138,7 +146,9 @@ def _resolve_output_dir(path: str, pdf_config: PDFConfig) -> Path:
     resolved = p.resolve()
     pdf_config.check_path(str(resolved))
     if not resolved.exists():
-        raise FileNotFoundError(f"Directory does not exist: {resolved}")
+        raise FileNotFoundError(
+            not_found_hint(str(resolved), kind="directory")
+        )
     if not resolved.is_dir():
         raise NotADirectoryError(f"Not a directory: {resolved}")
     return resolved

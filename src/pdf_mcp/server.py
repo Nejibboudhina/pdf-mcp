@@ -21,7 +21,7 @@ from fastmcp.utilities.types import Image
 from .cache import PDFCache
 from .config import PDFConfig
 from .edit_tools import register_edit_tools
-from .path_compat import to_posix
+from .path_compat import not_found_hint, to_posix
 from .extractor import (
     check_tesseract_available,
     estimate_tokens,
@@ -122,7 +122,9 @@ def _resolve_path(source: str) -> str:
     pdf_config.check_path(str(resolved))
 
     if not resolved.exists():
-        raise FileNotFoundError(f"PDF file not found: {source}")
+        raise FileNotFoundError(
+            not_found_hint(source, resolved=str(resolved), kind="PDF")
+        )
 
     return str(resolved)
 

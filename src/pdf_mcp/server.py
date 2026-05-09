@@ -28,6 +28,7 @@ from .server_info import build_server_info
 from .transfer_tools import register_transfer_tools
 from .extractor import (
     check_tesseract_available,
+    diff_pdf_texts,
     estimate_tokens,
     extract_images_from_page,
     extract_metadata,
@@ -1158,6 +1159,78 @@ def pdf_get_toc(path: str) -> dict[str, Any]:
 
     finally:
         doc.close()
+
+
+# ============================================================================
+# Tool: pdf_diff - Compare two PDFs at the text level
+# ============================================================================
+
+
+@mcp.tool()
+def pdf_diff(
+    source_a: str,
+    source_b: str,
+    context_lines: int = 3,
+    ignore_whitespace: bool = False,
+) -> dict[str, Any]:
+    """
+    Compare two PDFs by their extracted text and return a unified diff.
+
+    Useful for legal workflows: comparing an original judgment to its
+    rectified version, an AGO contestée to the AGO rectificative, two
+    drafts of a contract, etc. Operates on text only — does not detect
+    image / layout differences.
+
+    Both inputs go through the standard `_resolve_path` (Windows-form
+    paths and HTTPS URLs auto-resolved). Text is extracted page-by-page
+    via pymupdf and concatenated before diffing.
+
+    Args:
+        source_a: first PDF path (or URL).
+        source_b: second PDF path (or URL).
+        context_lines: lines of context shown around each diff hunk.
+            Default 3.
+        ignore_whitespace: if True, strips leading/trailing whitespace
+            and drops empty lines before diffing.
+
+    Returns:
+        - source_a, source_b: resolved paths
+        - lines_a, lines_b: line counts after preprocessing
+        - added, removed: count of "+" / "-" lines in the diff
+        - similarity_ratio: 0.0..1.0 (1.0 = identical)
+        - is_identical: bool
+        - unified_diff: the diff text (capped at PDF_MCP_DIFF_MAX_LINES,
+          default 10000 lines)
+        - truncated: true iff the diff was capped
+        - context_lines, ignore_whitespace: input echoes
+    """
+    local_a = _resolve_path(source_a)
+    local_b = _resolve_path(source_b)
+
+    doc_a = pymupdf.open(local_a)
+    doc_b = pymupdf.open(local_b)
+    try:
+        text_a = "\n".join(
+            extract_text_from_page(doc_a[i]) for i in range(len(doc_a))
+        )
+        text_b = "\n".join(
+            extract_text_from_page(doc_b[i]) for i in range(len(doc_b))
+        )
+    finally:
+        doc_a.close()
+        doc_b.close()
+
+    result = diff_pdf_texts(
+        text_a,
+        text_b,
+        label_a=Path(local_a).name,
+        label_b=Path(local_b).name,
+        context_lines=context_lines,
+        ignore_whitespace=ignore_whitespace,
+    )
+    result["source_a"] = local_a
+    result["source_b"] = local_b
+    return result
 
 
 # ============================================================================

@@ -2,6 +2,7 @@
 PDF extraction utilities using PyMuPDF.
 """
 
+import difflib
 import logging
 import os
 import re
@@ -527,3 +528,105 @@ def chunk_text(
         start = end - overlap_chars if end < len(text) else end
 
     return chunks
+
+
+# Cap unified_diff output size so a fully-different 1000-page pair
+# doesn't blow the MCP response budget. Override via PDF_MCP_DIFF_MAX_LINES.
+DEFAULT_MAX_DIFF_LINES = 10000
+
+
+def _max_diff_lines() -> int:
+    val = os.environ.get("PDF_MCP_DIFF_MAX_LINES")
+    if val:
+        try:
+            return max(100, int(val))
+        except ValueError:
+            pass
+    return DEFAULT_MAX_DIFF_LINES
+
+
+def diff_pdf_texts(
+    text_a: str,
+    text_b: str,
+    label_a: str = "a",
+    label_b: str = "b",
+    context_lines: int = 3,
+    ignore_whitespace: bool = False,
+) -> dict[str, Any]:
+    """
+    Compute a unified text diff between two PDF text extracts.
+
+    Pure function — no I/O, no path resolution. Used by the pdf_diff MCP
+    tool which handles file reading.
+
+    Args:
+        text_a, text_b: extracted text content of each PDF.
+        label_a, label_b: header labels (typically the basename of each
+            PDF) shown in the unified-diff "---" / "+++" lines.
+        context_lines: lines of context shown around each hunk (passed
+            to difflib.unified_diff `n=`).
+        ignore_whitespace: if True, both inputs are stripped of leading/
+            trailing whitespace per line and empty lines are dropped
+            before diffing. Useful when comparing two PDFs where the
+            only differences are layout-driven (extra blank lines,
+            indentation tweaks).
+
+    Returns:
+        lines_a, lines_b: line counts of each input after preprocessing.
+        added, removed: count of "+" and "-" lines in the diff (header
+            "+++" / "---" excluded).
+        similarity_ratio: difflib.SequenceMatcher ratio in [0.0, 1.0].
+            1.0 = identical, 0.0 = no overlap.
+        is_identical: bool, true iff both `added` and `removed` are 0.
+        unified_diff: the diff text, capped at `PDF_MCP_DIFF_MAX_LINES`
+            (default 10000) lines.
+        truncated: true iff the diff was capped.
+    """
+    if ignore_whitespace:
+        text_a = "\n".join(
+            line.strip() for line in text_a.splitlines() if line.strip()
+        )
+        text_b = "\n".join(
+            line.strip() for line in text_b.splitlines() if line.strip()
+        )
+
+    a_lines = text_a.splitlines()
+    b_lines = text_b.splitlines()
+
+    cap = _max_diff_lines()
+    diff_lines: list[str] = []
+    truncated = False
+    diff_iter = difflib.unified_diff(
+        a_lines,
+        b_lines,
+        fromfile=label_a,
+        tofile=label_b,
+        n=context_lines,
+        lineterm="",
+    )
+    for i, line in enumerate(diff_iter):
+        if i >= cap:
+            truncated = True
+            break
+        diff_lines.append(line)
+
+    added = sum(
+        1 for l in diff_lines if l.startswith("+") and not l.startswith("+++")
+    )
+    removed = sum(
+        1 for l in diff_lines if l.startswith("-") and not l.startswith("---")
+    )
+    similarity = difflib.SequenceMatcher(None, a_lines, b_lines).ratio()
+
+    return {
+        "lines_a": len(a_lines),
+        "lines_b": len(b_lines),
+        "added": added,
+        "removed": removed,
+        "similarity_ratio": round(similarity, 4),
+        "is_identical": added == 0 and removed == 0,
+        "unified_diff": "\n".join(diff_lines),
+        "truncated": truncated,
+        "context_lines": context_lines,
+        "ignore_whitespace": ignore_whitespace,
+    }

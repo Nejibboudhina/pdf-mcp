@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -196,4 +197,78 @@ def cleanup_inbox(ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
         "removed_count": removed_count,
         "kept_count": kept_count,
         "freed_bytes": freed_bytes,
+    }
+
+
+def move_file(
+    source: str,
+    destination: str,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """
+    Move or rename any regular file to a new path.
+
+    Extension-agnostic — unlike pdf_rename which enforces .pdf, this
+    accepts any file. Useful for organizing folders that mix PDFs with
+    Word documents, images, or other types (typical legal-case folder).
+
+    Cross-filesystem moves are supported (shutil.move falls back to
+    copy+delete when source and destination are on different mounts,
+    e.g. moving from /home into /mnt/c).
+
+    Does NOT create destination parent directories — the caller is
+    responsible. This is deliberate: silently creating folder
+    hierarchies makes typos painful to recover from.
+
+    Args:
+        source: existing file path. Symlinks resolved.
+        destination: new file path. Parent directory must exist.
+        overwrite: if False (default), raises FileExistsError when
+            destination already exists.
+
+    Returns:
+        source: original absolute path (post-resolve, before move)
+        destination: new absolute path
+        size_bytes: file size after move
+    """
+    src = Path(source)
+    if not src.is_absolute():
+        src = Path.cwd() / src
+    src = src.resolve()
+
+    if not src.exists():
+        raise FileNotFoundError(
+            not_found_hint(source, resolved=str(src), kind="file")
+        )
+    if not src.is_file():
+        raise ValueError(
+            f"source is not a regular file (directories not supported "
+            f"by file_move): {source}"
+        )
+
+    dst = Path(destination)
+    if not dst.is_absolute():
+        dst = Path.cwd() / dst
+    # Don't resolve() — destination may not exist yet, and resolve() on
+    # nonexistent paths can give surprising results on some platforms.
+    # Just normalize via parent.resolve() for the parent check.
+    dst_parent_resolved = dst.parent.resolve() if dst.parent.exists() else dst.parent
+    if not dst.parent.exists():
+        raise FileNotFoundError(
+            not_found_hint(str(dst.parent), kind="parent directory")
+        )
+
+    if dst.exists() and not overwrite:
+        raise FileExistsError(
+            f"Destination already exists: {dst}. "
+            f"Set overwrite=True to replace."
+        )
+
+    final_dst = dst_parent_resolved / dst.name
+    shutil.move(str(src), str(final_dst))
+
+    return {
+        "source": str(src),
+        "destination": str(final_dst),
+        "size_bytes": final_dst.stat().st_size,
     }

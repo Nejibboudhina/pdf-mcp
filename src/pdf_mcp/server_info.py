@@ -157,6 +157,7 @@ def build_server_info() -> dict[str, Any]:
             "ttl_seconds": DEFAULT_TTL_SECONDS,
             "upload_tool": "pdf_upload",
             "download_tool": "pdf_download",
+            "move_tool": "file_move",
         },
         "async_jobs": {
             "available": True,
@@ -182,6 +183,10 @@ def build_server_info() -> dict[str, Any]:
             "any other tool (pdf_info, pdf_ocr, pdf_merge, pdf_from_images, ...).",
             "Use pdf_download(path) to retrieve bytes back when you can't read the "
             "server's filesystem directly.",
+            "To rename or move files of any type (including non-PDF like .docx, "
+            ".jpg) inside an organize-the-folder workflow, use "
+            "file_move(source, destination). Unlike pdf_rename it doesn't enforce "
+            "a .pdf extension.",
             "pdf_ocr defaults to ara+fra+eng (Tunisian legal docs). Override via "
             "the `languages` parameter.",
             "For OCR on 5+ MB scans, force-OCR rebuilds, or large batches: use "

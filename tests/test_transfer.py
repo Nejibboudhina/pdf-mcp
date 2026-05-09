@@ -245,3 +245,99 @@ class TestRoundTripUploadDownload:
         down = transfer.download_file(path=up["path"])
         assert base64.b64decode(down["content_b64"]) == MINI_PDF_BYTES
         assert down["sha256"] == up["sha256"]
+
+
+class TestMoveFile:
+    def test_basic_rename(self, tmp_path):
+        src = tmp_path / "old.docx"
+        dst = tmp_path / "new.docx"
+        src.write_bytes(b"hello world")
+        result = transfer.move_file(str(src), str(dst))
+        assert not src.exists()
+        assert dst.exists()
+        assert dst.read_bytes() == b"hello world"
+        assert result["size_bytes"] == 11
+
+    def test_move_across_directories(self, tmp_path):
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        src = tmp_path / "file.doc"
+        dst = sub / "file.doc"
+        src.write_bytes(b"x" * 100)
+        result = transfer.move_file(str(src), str(dst))
+        assert not src.exists()
+        assert dst.exists()
+        assert result["size_bytes"] == 100
+
+    def test_works_with_any_extension(self, tmp_path):
+        # Explicitly verify non-PDF extensions: this is the use case
+        # that motivated the tool (organize legal folders with mixed
+        # file types).
+        for ext in (".docx", ".doc", ".jpg", ".tiff", ".xlsx", ".eml", ""):
+            src = tmp_path / f"file{ext}"
+            dst = tmp_path / f"renamed{ext}"
+            src.write_bytes(b"x")
+            transfer.move_file(str(src), str(dst))
+            assert dst.exists()
+            assert not src.exists()
+            dst.unlink()
+
+    def test_source_not_found_raises_with_hint(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="File not found"):
+            transfer.move_file(
+                str(tmp_path / "nope.docx"),
+                str(tmp_path / "wherever.docx"),
+            )
+
+    def test_source_must_be_regular_file(self, tmp_path):
+        with pytest.raises(ValueError, match="not a regular file"):
+            transfer.move_file(
+                str(tmp_path),  # directory, not file
+                str(tmp_path / "out.docx"),
+            )
+
+    def test_destination_parent_must_exist(self, tmp_path):
+        src = tmp_path / "a.docx"
+        src.write_bytes(b"x")
+        with pytest.raises(FileNotFoundError, match="Parent directory"):
+            transfer.move_file(str(src), str(tmp_path / "missing" / "b.docx"))
+
+    def test_overwrite_false_protects_existing(self, tmp_path):
+        src = tmp_path / "a.docx"
+        dst = tmp_path / "b.docx"
+        src.write_bytes(b"new")
+        dst.write_bytes(b"old")
+        with pytest.raises(FileExistsError, match="already exists"):
+            transfer.move_file(str(src), str(dst))
+        # Both files still exist, source untouched.
+        assert src.read_bytes() == b"new"
+        assert dst.read_bytes() == b"old"
+
+    def test_overwrite_true_replaces(self, tmp_path):
+        src = tmp_path / "a.docx"
+        dst = tmp_path / "b.docx"
+        src.write_bytes(b"new")
+        dst.write_bytes(b"old")
+        transfer.move_file(str(src), str(dst), overwrite=True)
+        assert not src.exists()
+        assert dst.read_bytes() == b"new"
+
+    def test_arabic_path_works(self, tmp_path):
+        # The motivating use case has paths like "تقارير المصفي/...".
+        sub = tmp_path / "تقارير المصفي"
+        sub.mkdir()
+        src = sub / "عريضة دعوى.docx"
+        dst = sub / "2021-09-30_143_عريضة-دعوى.docx"
+        src.write_bytes(b"legal content")
+        result = transfer.move_file(str(src), str(dst))
+        assert dst.exists()
+        # Returned paths should preserve the Arabic glyphs.
+        assert "عريضة" in result["destination"]
+
+    def test_returned_paths_are_absolute(self, tmp_path):
+        src = tmp_path / "rel.txt"
+        dst = tmp_path / "renamed.txt"
+        src.write_bytes(b"x")
+        result = transfer.move_file(str(src), str(dst))
+        assert result["source"].startswith("/")
+        assert result["destination"].startswith("/")

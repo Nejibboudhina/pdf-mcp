@@ -11,10 +11,11 @@ from typing import Any
 from fastmcp import FastMCP
 
 from . import transfer
+from .path_compat import translate_paths
 
 
 def register_transfer_tools(mcp: FastMCP) -> None:
-    """Register pdf_upload and pdf_download on the given FastMCP server."""
+    """Register pdf_upload, pdf_download, file_move on the given FastMCP server."""
 
     @mcp.tool()
     def pdf_upload(
@@ -82,4 +83,56 @@ def register_transfer_tools(mcp: FastMCP) -> None:
         try:
             return transfer.download_file(path=path)
         except (FileNotFoundError, ValueError, OSError) as exc:
+            return {"error": str(exc), "error_type": type(exc).__name__}
+
+    @mcp.tool()
+    @translate_paths(
+        inputs=["source", "destination"],
+        outputs=["source", "destination"],
+    )
+    def file_move(
+        source: str,
+        destination: str,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Move or rename a file (any extension) on the server's filesystem.
+
+        Unlike pdf_rename, this does not enforce a .pdf extension.
+        Useful for organizing folders that mix PDFs with Word documents,
+        images, or other types — a typical legal-case folder.
+
+        Cross-filesystem moves are supported: moving from /home into
+        /mnt/c/... falls back to copy + delete automatically.
+
+        Does NOT create destination parent directories. The caller must
+        create them first.
+
+        Windows-form paths (`C:\\...`) are auto-translated; if any input
+        was Windows-form, the returned `source` and `destination` are
+        rendered back in Windows form.
+
+        Args:
+            source: existing file path. Symlinks are resolved.
+            destination: new file path. Parent directory must already
+                exist.
+            overwrite: if False (default), raises if destination exists.
+
+        Returns:
+            - source: original absolute path
+            - destination: new absolute path
+            - size_bytes: file size after move
+        """
+        try:
+            return transfer.move_file(
+                source=source,
+                destination=destination,
+                overwrite=overwrite,
+            )
+        except (
+            FileNotFoundError,
+            FileExistsError,
+            ValueError,
+            OSError,
+        ) as exc:
             return {"error": str(exc), "error_type": type(exc).__name__}

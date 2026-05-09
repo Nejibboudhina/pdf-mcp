@@ -141,10 +141,12 @@ class TestBuildServerInfo:
             "ttl_seconds",
             "upload_tool",
             "download_tool",
+            "move_tool",
         ):
             assert key in tr
         assert tr["upload_tool"] == "pdf_upload"
         assert tr["download_tool"] == "pdf_download"
+        assert tr["move_tool"] == "file_move"
         assert isinstance(tr["max_upload_bytes"], int)
         assert tr["max_upload_bytes"] > 0
 

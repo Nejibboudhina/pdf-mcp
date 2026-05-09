@@ -177,6 +177,17 @@ def build_server_info() -> dict[str, Any]:
             "parallel_jobs_per_call": _ocr_jobs_cap(),
             "parallel_jobs_env_override": "PDF_MCP_OCR_JOBS",
         },
+        "search": {
+            "arabic_normalization": True,
+            "arabic_normalization_auto_triggered": True,
+            "arabic_handles": [
+                "drop diacritics (tashkeel)",
+                "drop tatweel",
+                "fold alef variants (أ إ آ ٱ) -> ا",
+                "fold alef maksura (ى) and persian yaa (ی) -> ي",
+                "fold persian kaf (ک) -> ك",
+            ],
+        },
         "transfer": {
             "inbox_dir": str(inbox_dir()),
             "max_upload_bytes": max_upload_bytes(),
@@ -227,6 +238,11 @@ def build_server_info() -> dict[str, Any]:
             "to PDF via pdf_from_office(source, output_path) — uses LibreOffice "
             "headless, supported on this server when async_jobs.office_conversion."
             "available is true.",
+            "Arabic queries to pdf_search are auto-normalized: diacritics "
+            "(tashkeel) are stripped and alef/yaa variants are folded so "
+            "OCR'd legal Arabic with inconsistent harakat still matches a "
+            "clean query. Activated automatically when the query contains "
+            "Arabic characters; no flag needed.",
             "pdf_ocr defaults to ara+fra+eng (Tunisian legal docs). Override via "
             "the `languages` parameter.",
             "For OCR on 5+ MB scans, force-OCR rebuilds, or large batches: use "

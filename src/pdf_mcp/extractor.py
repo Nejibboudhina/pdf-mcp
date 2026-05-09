@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import typing
+import unicodedata
 import warnings
 from pathlib import Path
 from typing import Any
@@ -528,6 +529,90 @@ def chunk_text(
         start = end - overlap_chars if end < len(text) else end
 
     return chunks
+
+
+# --- Arabic normalization helpers ----------------------------------------
+
+# Letter-to-letter substitutions that preserve string length. Used by
+# both _normalize_arabic_with_map and direct callers. Doesn't touch
+# combining marks (those are handled separately, since they're dropped).
+_ARABIC_LETTER_MAP = {
+    # Alef variants -> plain alef
+    "أ": "ا",  # أ
+    "إ": "ا",  # إ
+    "آ": "ا",  # آ
+    "ٱ": "ا",  # ٱ
+    "ٲ": "ا",  # ٲ
+    "ٳ": "ا",  # ٳ
+    # Alef maksura -> yaa (matches typical OCR variants of word endings)
+    "ى": "ي",  # ى -> ي
+    # Persian / Urdu yaa -> Arabic yaa
+    "ی": "ي",  # ی -> ي
+    # Persian kaf -> Arabic kaf
+    "ک": "ك",  # ک -> ك
+}
+
+
+def _normalize_arabic_with_map(text: str) -> tuple[str, list[int]]:
+    """
+    Apply Arabic-aware text normalization that survives OCR variability.
+
+    Operations:
+      1. Drop combining marks (tashkeel / harakat: ُ ِ َ ّ ْ ٌ ٍ ً etc.)
+      2. Drop tatweel (ـ, the elongation character)
+      3. Map alef variants (أ إ آ ٱ ٲ ٳ) -> ا
+      4. Map alef maksura (ى) and Persian yaa (ی) -> arabic yaa (ي)
+      5. Map Persian kaf (ک) -> Arabic kaf (ك)
+
+    Non-Arabic characters pass through unchanged. Latin/Cyrillic/CJK
+    queries are unaffected.
+
+    Returns (normalized_text, position_map) where position_map[i] is
+    the index in the *original* text of the character at index i in
+    the normalized text. This lets a search that matches in normalized
+    space recover the correct excerpt slice from the original text.
+    """
+    out: list[str] = []
+    positions: list[int] = []
+    for i, c in enumerate(text):
+        if unicodedata.category(c) == "Mn":
+            # Combining mark (diacritic / harakat) — drop entirely.
+            continue
+        if c == "ـ":
+            # Tatweel — drop entirely.
+            continue
+        out.append(_ARABIC_LETTER_MAP.get(c, c))
+        positions.append(i)
+    return "".join(out), positions
+
+
+def normalize_arabic_text(text: str) -> str:
+    """Convenience wrapper returning only the normalized text."""
+    return _normalize_arabic_with_map(text)[0]
+
+
+def has_arabic_text(text: str) -> bool:
+    """
+    True if `text` contains any character in the Arabic Unicode block
+    (U+0600..U+06FF) or its supplement / extended ranges.
+
+    Used to opt into Arabic-aware keyword search automatically — Latin
+    queries don't pay the normalization cost and continue to use FTS5.
+    """
+    if not isinstance(text, str):
+        return False
+    for c in text:
+        cp = ord(c)
+        # Arabic + Arabic Supplement + Arabic Extended-A + Presentation Forms
+        if (
+            0x0600 <= cp <= 0x06FF
+            or 0x0750 <= cp <= 0x077F
+            or 0x08A0 <= cp <= 0x08FF
+            or 0xFB50 <= cp <= 0xFDFF
+            or 0xFE70 <= cp <= 0xFEFF
+        ):
+            return True
+    return False
 
 
 # Cap unified_diff output size so a fully-different 1000-page pair

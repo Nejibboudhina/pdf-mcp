@@ -27,6 +27,7 @@ from .path_compat import not_found_hint, to_posix
 from .server_info import build_server_info
 from .transfer_tools import register_transfer_tools
 from .extractor import (
+    _normalize_arabic_with_map,
     check_tesseract_available,
     diff_pdf_texts,
     estimate_tokens,
@@ -35,6 +36,8 @@ from .extractor import (
     extract_tables_from_page,
     extract_text_from_page,
     extract_toc,
+    has_arabic_text,
+    normalize_arabic_text,
     ocr_page,
     parse_page_range,
     render_page_as_png,
@@ -662,9 +665,17 @@ def _python_search(
     query: str,
     max_results: int,
     context_chars: int,
+    normalize_arabic: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[int, int]]:
     """
     Python string-matching fallback for pdf_search when FTS5 is unavailable.
+
+    When normalize_arabic=True (default), the query and per-page text
+    are normalized in matched space (drop diacritics/tatweel, fold
+    alef/yaa variants) so OCR'd Arabic with inconsistent harakat or
+    alef shapes still matches a clean query. Excerpts come from the
+    *original* text via a position map so the user sees what's actually
+    in the PDF, not the normalized form.
 
     Returns (matches, page_counts) where:
     - matches: list of {page, excerpt, position, score} (score=0.0)
@@ -672,22 +683,50 @@ def _python_search(
     """
     matches: list[dict[str, Any]] = []
     page_counts: dict[int, int] = {}
+
     query_lower = query.lower()
+    if normalize_arabic:
+        query_search = normalize_arabic_text(query_lower)
+    else:
+        query_search = query_lower
+    qlen = len(query_search)
 
     for page_num, text in sorted(page_texts.items()):
         text_lower = text.lower()
-        count = text_lower.count(query_lower)
+        if normalize_arabic:
+            text_search, pos_map = _normalize_arabic_with_map(text_lower)
+        else:
+            text_search = text_lower
+            pos_map = None
+
+        count = text_search.count(query_search) if qlen else 0
         if count > 0:
             page_counts[page_num] = count
 
+        if qlen == 0:
+            continue
+
         start = 0
         while len(matches) < max_results:
-            pos = text_lower.find(query_lower, start)
+            pos = text_search.find(query_search, start)
             if pos == -1:
                 break
 
-            ctx_start = max(0, pos - context_chars // 2)
-            ctx_end = min(len(text), pos + len(query) + context_chars // 2)
+            # Map normalized positions back to original-text positions
+            # so the excerpt slice is correct regardless of dropped
+            # diacritics/tatweel.
+            if pos_map is not None:
+                orig_pos = pos_map[pos] if pos < len(pos_map) else len(text)
+                if pos + qlen < len(pos_map):
+                    orig_end = pos_map[pos + qlen]
+                else:
+                    orig_end = len(text)
+            else:
+                orig_pos = pos
+                orig_end = pos + qlen
+
+            ctx_start = max(0, orig_pos - context_chars // 2)
+            ctx_end = min(len(text), orig_end + context_chars // 2)
 
             if ctx_start > 0:
                 space_pos = text.rfind(" ", ctx_start - 50, ctx_start)
@@ -709,11 +748,11 @@ def _python_search(
                 {
                     "page": page_num + 1,
                     "excerpt": excerpt.strip(),
-                    "position": pos,
+                    "position": orig_pos,
                     "score": 0.0,
                 }
             )
-            start = pos + len(query_lower)
+            start = pos + qlen
 
     return matches, page_counts
 
@@ -963,7 +1002,14 @@ def pdf_search(
                     cache.save_page_text(local_path, page_num, text)
                     page_texts_kw[page_num] = text
 
-            if cache.fts_available:
+            # Arabic queries bypass FTS5 to use the python search path
+            # which applies length-preserving normalization (drop
+            # diacritics/tatweel, fold alef/yaa variants). FTS5 has no
+            # Arabic-aware tokenizer so it would miss matches whenever
+            # OCR'd text and query have inconsistent harakat or
+            # alef shapes.
+            query_is_arabic = has_arabic_text(query)
+            if cache.fts_available and not query_is_arabic:
                 kw_matches = cache.search_fts(
                     local_path, query, kw_limit, context_chars
                 )
@@ -972,7 +1018,11 @@ def pdf_search(
                     m.setdefault("position", 0)
             else:
                 kw_matches, page_counts = _python_search(
-                    page_texts_kw, query, kw_limit, context_chars
+                    page_texts_kw,
+                    query,
+                    kw_limit,
+                    context_chars,
+                    normalize_arabic=query_is_arabic,
                 )
 
         total_matches = sum(page_counts.values())

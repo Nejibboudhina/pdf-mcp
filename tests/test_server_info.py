@@ -91,12 +91,21 @@ class TestBuildServerInfo:
             "server_filesystem",
             "path_translation",
             "ocr",
+            "search",
             "transfer",
             "async_jobs",
             "office_conversion",
             "hints",
         ):
             assert key in info, f"missing top-level key: {key}"
+
+    def test_search_subkeys(self):
+        info = server_info.build_server_info()
+        s = info["search"]
+        assert s["arabic_normalization"] is True
+        assert s["arabic_normalization_auto_triggered"] is True
+        assert isinstance(s["arabic_handles"], list)
+        assert any("alef" in h.lower() for h in s["arabic_handles"])
 
     def test_office_conversion_subkeys(self):
         info = server_info.build_server_info()

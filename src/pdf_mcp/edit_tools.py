@@ -595,3 +595,95 @@ def register_edit_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
         if had_windows:
             _translate_results_out(result, keys=("source", "output_path"))
         return result
+
+    @mcp.tool()
+    @translate_paths(
+        inputs=["source", "output_path"],
+        outputs=["source", "output_path"],
+    )
+    def pdf_from_office(
+        source: str,
+        output_path: str,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Convert a Word / Excel / PowerPoint / OpenDocument / RTF / TXT
+        file to PDF via LibreOffice headless.
+
+        Use when a folder mixes PDFs with Office documents (typical
+        legal-case folder). Convert first, then use the rest of pdf-mcp
+        on the resulting PDF: pdf_info, pdf_search, pdf_merge, pdf_ocr
+        if the source was scanned-as-image, etc.
+
+        Supported source extensions:
+          .docx, .doc, .xlsx, .xls, .pptx, .ppt,
+          .odt, .ods, .odp, .rtf, .txt, .csv
+
+        Args:
+            source: existing Office file path (any supported extension).
+            output_path: where to write the PDF. Must end with .pdf,
+                parent directory must already exist.
+            overwrite: if False (default), raises if output_path exists.
+
+        Returns:
+            - source, output_path, size_bytes
+            - source_extension: input ext (e.g. ".docx")
+            - libreoffice_exit_code (0 = success)
+        """
+        try:
+            return editor.office_to_pdf(
+                source=source,
+                output_path=output_path,
+                pdf_config=pdf_config,
+                overwrite=overwrite,
+            )
+        except (
+            ValueError,
+            FileNotFoundError,
+            FileExistsError,
+            RuntimeError,
+        ) as exc:
+            return {"error": str(exc), "error_type": type(exc).__name__}
+
+    @mcp.tool()
+    def pdf_from_office_batch(
+        jobs: list[dict[str, str]],
+        overwrite: bool = False,
+        continue_on_error: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Convert a list of Office files to PDF in one call.
+
+        Each job dict must have ``source`` and ``output_path``. Same
+        semantics as pdf_from_office for each entry. Per-job errors
+        are captured (not raised). Windows paths auto-translated.
+
+        Args:
+            jobs: e.g. [{"source": "C:\\X\\a.docx",
+                         "output_path": "C:\\X\\a.pdf"}, ...]
+            overwrite: replace existing outputs (all jobs).
+            continue_on_error: keep going past failures.
+
+        Returns:
+            - total, succeeded, failed
+            - results: list[per-job dict] (same shape as
+              pdf_from_office on success; error info on failure)
+        """
+        translated_jobs, had_windows = _translate_jobs_in(jobs)
+        try:
+            result = editor.office_to_pdfs_batch(
+                jobs=translated_jobs,
+                pdf_config=pdf_config,
+                overwrite=overwrite,
+                continue_on_error=continue_on_error,
+            )
+        except (
+            ValueError,
+            FileNotFoundError,
+            FileExistsError,
+            RuntimeError,
+        ) as exc:
+            return {"error": str(exc), "error_type": type(exc).__name__}
+        if had_windows:
+            _translate_results_out(result, keys=("source", "output_path"))
+        return result

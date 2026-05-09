@@ -21,7 +21,7 @@ from importlib import metadata
 from typing import Any
 
 from . import jobs
-from .editor import _ocr_jobs_cap
+from .editor import SUPPORTED_OFFICE_EXTS, _ocr_jobs_cap
 from .path_compat import visible_filesystem_roots
 from .transfer import DEFAULT_TTL_SECONDS, inbox_dir, max_upload_bytes
 
@@ -113,6 +113,31 @@ def detect_ocrmypdf_version() -> str | None:
     return None
 
 
+def detect_libreoffice() -> dict[str, Any]:
+    """
+    Probe for LibreOffice headless. Returns
+    {"available": bool, "version": str | None}.
+
+    Best-effort: any subprocess error means available=False. Used to
+    surface office-to-PDF capability in pdf_server_info().
+    """
+    try:
+        result = subprocess.run(
+            ["libreoffice", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT,
+        )
+        if result.returncode == 0:
+            return {
+                "available": True,
+                "version": result.stdout.strip().splitlines()[0],
+            }
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError, IndexError):
+        pass
+    return {"available": False, "version": None}
+
+
 def build_server_info() -> dict[str, Any]:
     """
     Build the comprehensive server-info dict for client discovery.
@@ -124,6 +149,7 @@ def build_server_info() -> dict[str, Any]:
     wsl = detect_wsl()
     tess = detect_tesseract()
     ocrmypdf_ver = detect_ocrmypdf_version()
+    lo = detect_libreoffice()
 
     return {
         "version": get_version(),
@@ -159,6 +185,14 @@ def build_server_info() -> dict[str, Any]:
             "download_tool": "pdf_download",
             "move_tool": "file_move",
         },
+        "office_conversion": {
+            "available": lo["available"],
+            "engine": "libreoffice" if lo["available"] else None,
+            "libreoffice_version": lo["version"],
+            "convert_tool": "pdf_from_office",
+            "batch_tool": "pdf_from_office_batch",
+            "supported_extensions": sorted(SUPPORTED_OFFICE_EXTS),
+        },
         "async_jobs": {
             "available": True,
             "submit_tool": "pdf_job_submit",
@@ -171,6 +205,8 @@ def build_server_info() -> dict[str, Any]:
                 "ocr_pdfs_batch",
                 "compress_pdf",
                 "compress_pdfs_batch",
+                "office_to_pdf",
+                "office_to_pdfs_batch",
             ],
             "max_concurrent": jobs.get_manager().max_concurrent,
             "retention_seconds": jobs.DEFAULT_RETENTION_SECONDS,
@@ -187,6 +223,10 @@ def build_server_info() -> dict[str, Any]:
             ".jpg) inside an organize-the-folder workflow, use "
             "file_move(source, destination). Unlike pdf_rename it doesn't enforce "
             "a .pdf extension.",
+            "Office files (Word/Excel/PowerPoint/OpenDocument) can be converted "
+            "to PDF via pdf_from_office(source, output_path) — uses LibreOffice "
+            "headless, supported on this server when async_jobs.office_conversion."
+            "available is true.",
             "pdf_ocr defaults to ara+fra+eng (Tunisian legal docs). Override via "
             "the `languages` parameter.",
             "For OCR on 5+ MB scans, force-OCR rebuilds, or large batches: use "

@@ -7,7 +7,10 @@ for read-side operations.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import tempfile
+import uuid
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -15,6 +18,18 @@ from typing import Any
 from .config import PDFConfig
 from .extractor import parse_page_range
 from .path_compat import not_found_hint
+
+# Office formats LibreOffice can convert to PDF.
+SUPPORTED_OFFICE_EXTS = {
+    # Microsoft Office
+    ".docx", ".doc",
+    ".xlsx", ".xls",
+    ".pptx", ".ppt",
+    # OpenDocument
+    ".odt", ".ods", ".odp",
+    # Plain / rich text
+    ".rtf", ".txt", ".csv",
+}
 
 
 def _ocr_jobs_cap() -> int:
@@ -69,6 +84,7 @@ def _subprocess_timeout(env_var: str, default_seconds: int) -> int | None:
 # Generous defaults — 4 h for OCR, 2 h for compression. Override via env.
 DEFAULT_OCR_TIMEOUT_SECONDS = 4 * 60 * 60
 DEFAULT_COMPRESS_TIMEOUT_SECONDS = 2 * 60 * 60
+DEFAULT_OFFICE_TIMEOUT_SECONDS = 1 * 60 * 60  # LibreOffice headless for typical docs
 
 SUPPORTED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
 COMPRESS_QUALITIES = {"screen", "ebook", "printer", "prepress", "default"}
@@ -737,6 +753,120 @@ def add_watermark(
     }
 
 
+# --- Office → PDF conversion via LibreOffice -------------------------------
+
+
+def _resolve_office_input(path: str, pdf_config: PDFConfig) -> Path:
+    """Validate path is an existing Office file and passes path policy."""
+    p = Path(path)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    resolved = p.resolve()
+    if resolved.suffix.lower() not in SUPPORTED_OFFICE_EXTS:
+        raise ValueError(
+            f"Unsupported office extension {resolved.suffix}. "
+            f"Supported: {sorted(SUPPORTED_OFFICE_EXTS)}"
+        )
+    pdf_config.check_path(str(resolved))
+    if not resolved.exists():
+        raise FileNotFoundError(
+            not_found_hint(path, resolved=str(resolved), kind="office file")
+        )
+    return resolved
+
+
+def office_to_pdf(
+    source: str,
+    output_path: str,
+    pdf_config: PDFConfig,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """
+    Convert a Word/Excel/PowerPoint/OpenDocument file to PDF via
+    LibreOffice headless.
+
+    Useful for legal-case folders that mix PDFs with .docx/.doc:
+    convert first, then use the rest of pdf-mcp on the result
+    (pdf_info, pdf_search, pdf_merge, pdf_ocr if scanned, etc.).
+
+    Each conversion runs in an isolated UserInstallation profile so
+    concurrent calls don't fight over the shared LibreOffice profile
+    directory (a known headless quirk).
+
+    Args:
+        source: existing Office file. Supported extensions:
+            .docx .doc .xlsx .xls .pptx .ppt .odt .ods .odp .rtf .txt .csv
+        output_path: where to write the PDF. Must end with .pdf and the
+            parent directory must already exist.
+        overwrite: if False (default), raises FileExistsError when
+            output_path already exists.
+
+    Returns:
+        source: input absolute path
+        output_path: produced PDF path
+        size_bytes: PDF size after conversion
+        source_extension: original file extension (lower-case, e.g. ".docx")
+        libreoffice_exit_code: 0 on success
+    """
+    src = _resolve_office_input(source, pdf_config)
+    output = _resolve_output_pdf(output_path, pdf_config, overwrite)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Per-call user profile isolates concurrent LibreOffice runs.
+        # Without this, two simultaneous conversions can deadlock on the
+        # shared default profile.
+        lo_profile = Path(tmpdir) / f"lo-profile-{uuid.uuid4().hex[:8]}"
+        lo_profile.mkdir()
+
+        cmd = [
+            "libreoffice",
+            f"-env:UserInstallation=file://{lo_profile}",
+            "--headless",
+            "--norestore",
+            "--convert-to", "pdf",
+            "--outdir", tmpdir,
+            str(src),
+        ]
+
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=_subprocess_timeout(
+                    "PDF_MCP_OFFICE_TIMEOUT", DEFAULT_OFFICE_TIMEOUT_SECONDS
+                ),
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "libreoffice not found. Install via: apt install libreoffice"
+            ) from exc
+
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"libreoffice conversion failed (exit {result.returncode}): "
+                f"{result.stderr.strip() or result.stdout.strip() or '(no output)'}"
+            )
+
+        # libreoffice writes to <outdir>/<source-stem>.pdf — move it to
+        # the requested location.
+        produced = Path(tmpdir) / (src.stem + ".pdf")
+        if not produced.exists():
+            raise RuntimeError(
+                f"libreoffice exited cleanly but produced no PDF at "
+                f"{produced}. Stdout: {result.stdout.strip()}"
+            )
+        shutil.move(str(produced), str(output))
+
+    return {
+        "source": str(src),
+        "output_path": str(output),
+        "size_bytes": output.stat().st_size,
+        "source_extension": src.suffix.lower(),
+        "libreoffice_exit_code": result.returncode,
+    }
+
+
 # --- Batch helpers ---------------------------------------------------------
 
 # Job dicts for batch tools must have these required keys. Per-job
@@ -873,6 +1003,35 @@ def compress_pdfs_batch(
             output_path=job["output_path"],
             pdf_config=pdf_config,
             quality=quality,
+            overwrite=overwrite,
+        )
+
+    return _run_batch(jobs, runner, continue_on_error=continue_on_error)
+
+
+def office_to_pdfs_batch(
+    jobs: list[dict[str, str]],
+    pdf_config: PDFConfig,
+    overwrite: bool = False,
+    continue_on_error: bool = True,
+) -> dict[str, Any]:
+    """
+    Convert multiple Office files (Word, Excel, PowerPoint, OpenDocument,
+    RTF, TXT) to PDF in one call. One LibreOffice subprocess per job;
+    each runs in its own UserInstallation profile so concurrent
+    invocations don't fight for the shared profile.
+
+    Each job dict must have ``source`` and ``output_path``. Per-job
+    errors are captured (not raised) so partial-success state is
+    visible. Set continue_on_error=False to stop at the first failure.
+    """
+    jobs = _validate_batch_jobs(jobs)
+
+    def runner(job: dict[str, str]) -> dict[str, Any]:
+        return office_to_pdf(
+            source=job["source"],
+            output_path=job["output_path"],
+            pdf_config=pdf_config,
             overwrite=overwrite,
         )
 

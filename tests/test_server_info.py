@@ -69,6 +69,20 @@ class TestDetectOcrmypdfVersion:
         assert v is None or isinstance(v, str)
 
 
+class TestDetectLibreoffice:
+    def test_returns_required_keys(self):
+        info = server_info.detect_libreoffice()
+        assert "available" in info
+        assert "version" in info
+        assert isinstance(info["available"], bool)
+
+    def test_version_string_when_available(self):
+        info = server_info.detect_libreoffice()
+        if info["available"]:
+            assert isinstance(info["version"], str)
+            assert "libreoffice" in info["version"].lower()
+
+
 class TestBuildServerInfo:
     def test_returns_required_top_level_keys(self):
         info = server_info.build_server_info()
@@ -79,9 +93,28 @@ class TestBuildServerInfo:
             "ocr",
             "transfer",
             "async_jobs",
+            "office_conversion",
             "hints",
         ):
             assert key in info, f"missing top-level key: {key}"
+
+    def test_office_conversion_subkeys(self):
+        info = server_info.build_server_info()
+        oc = info["office_conversion"]
+        for key in (
+            "available",
+            "engine",
+            "libreoffice_version",
+            "convert_tool",
+            "batch_tool",
+            "supported_extensions",
+        ):
+            assert key in oc
+        assert oc["convert_tool"] == "pdf_from_office"
+        assert oc["batch_tool"] == "pdf_from_office_batch"
+        assert ".docx" in oc["supported_extensions"]
+        assert ".xlsx" in oc["supported_extensions"]
+        assert ".odt" in oc["supported_extensions"]
 
     def test_async_jobs_subkeys(self):
         info = server_info.build_server_info()

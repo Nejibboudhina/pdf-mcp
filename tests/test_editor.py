@@ -737,3 +737,177 @@ class TestCompressPdfsBatch:
         assert result["failed"] == 1
         assert result["results"][0]["status"] == "error"
         assert "quality" in result["results"][0]["error"].lower()
+
+
+# --- Office → PDF conversion (LibreOffice) --------------------------
+
+
+@pytest.fixture
+def sample_docx(tmp_path):
+    """Generate a real .docx via libreoffice headless from a .txt file.
+
+    Slow first call (LibreOffice profile init) but shared via session
+    scope would cache across tests if added later. Skipped if LO absent.
+    """
+    import subprocess as _sp
+
+    txt = tmp_path / "src.txt"
+    txt.write_text("Hello world\nThis is a test legal document.\n")
+    profile = tmp_path / "lo_init"
+    profile.mkdir()
+    proc = _sp.run(
+        [
+            "libreoffice",
+            f"-env:UserInstallation=file://{profile}",
+            "--headless",
+            "--norestore",
+            "--convert-to",
+            "docx",
+            "--outdir",
+            str(tmp_path),
+            str(txt),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        pytest.skip(f"libreoffice unavailable for fixture: {proc.stderr}")
+    docx = tmp_path / "src.docx"
+    if not docx.exists():
+        pytest.skip("libreoffice didn't produce sample docx")
+    return str(docx)
+
+
+class TestSupportedOfficeExts:
+    def test_includes_word_excel_powerpoint(self):
+        from pdf_mcp.editor import SUPPORTED_OFFICE_EXTS
+
+        for ext in (".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt"):
+            assert ext in SUPPORTED_OFFICE_EXTS
+
+    def test_includes_opendocument(self):
+        from pdf_mcp.editor import SUPPORTED_OFFICE_EXTS
+
+        for ext in (".odt", ".ods", ".odp"):
+            assert ext in SUPPORTED_OFFICE_EXTS
+
+    def test_includes_text_formats(self):
+        from pdf_mcp.editor import SUPPORTED_OFFICE_EXTS
+
+        for ext in (".rtf", ".txt", ".csv"):
+            assert ext in SUPPORTED_OFFICE_EXTS
+
+
+class TestResolveOfficeInput:
+    def test_rejects_pdf_extension(self, tmp_path, pdf_config):
+        from pdf_mcp.editor import _resolve_office_input
+
+        p = tmp_path / "x.pdf"
+        p.write_bytes(b"%PDF-1.4")
+        with pytest.raises(ValueError, match="Unsupported office extension"):
+            _resolve_office_input(str(p), pdf_config)
+
+    def test_rejects_unknown_extension(self, tmp_path, pdf_config):
+        from pdf_mcp.editor import _resolve_office_input
+
+        p = tmp_path / "x.bin"
+        p.write_bytes(b"x")
+        with pytest.raises(ValueError, match="Unsupported office extension"):
+            _resolve_office_input(str(p), pdf_config)
+
+    def test_missing_file_with_hint(self, tmp_path, pdf_config):
+        from pdf_mcp.editor import _resolve_office_input
+
+        with pytest.raises(FileNotFoundError, match="Office file not found"):
+            _resolve_office_input(str(tmp_path / "nope.docx"), pdf_config)
+
+
+@pytest.mark.integration
+class TestOfficeToPdf:
+    def test_basic_docx_to_pdf(self, sample_docx, tmp_path, pdf_config):
+        from pdf_mcp.editor import office_to_pdf
+
+        out = tmp_path / "out.pdf"
+        result = office_to_pdf(sample_docx, str(out), pdf_config)
+        assert out.exists()
+        assert result["source_extension"] == ".docx"
+        assert result["libreoffice_exit_code"] == 0
+        assert result["size_bytes"] > 0
+        # Verify it's a valid PDF (magic bytes).
+        with open(out, "rb") as f:
+            assert f.read(5) == b"%PDF-"
+
+    def test_overwrite_protection(self, sample_docx, tmp_path, pdf_config):
+        from pdf_mcp.editor import office_to_pdf
+
+        out = tmp_path / "out.pdf"
+        out.write_bytes(b"existing")
+        with pytest.raises(FileExistsError):
+            office_to_pdf(sample_docx, str(out), pdf_config)
+
+    def test_overwrite_true_replaces(self, sample_docx, tmp_path, pdf_config):
+        from pdf_mcp.editor import office_to_pdf
+
+        out = tmp_path / "out.pdf"
+        out.write_bytes(b"existing")
+        result = office_to_pdf(
+            sample_docx, str(out), pdf_config, overwrite=True
+        )
+        assert result["size_bytes"] > 8  # was 8 bytes ("existing")
+
+    def test_txt_to_pdf(self, tmp_path, pdf_config):
+        from pdf_mcp.editor import office_to_pdf
+
+        txt = tmp_path / "memo.txt"
+        txt.write_text("Brief memo\nSecond line.\n")
+        out = tmp_path / "memo.pdf"
+        result = office_to_pdf(str(txt), str(out), pdf_config)
+        assert out.exists()
+        assert result["source_extension"] == ".txt"
+
+
+@pytest.mark.integration
+class TestOfficeToPdfsBatch:
+    def test_basic_batch_two_jobs(
+        self, sample_docx, tmp_path, pdf_config
+    ):
+        from pdf_mcp.editor import office_to_pdfs_batch
+
+        # Create a 2nd source via copy.
+        import shutil as _sh
+
+        sample2 = tmp_path / "src2.docx"
+        _sh.copy(sample_docx, sample2)
+
+        jobs = [
+            {"source": sample_docx, "output_path": str(tmp_path / "a.pdf")},
+            {"source": str(sample2), "output_path": str(tmp_path / "b.pdf")},
+        ]
+        result = office_to_pdfs_batch(jobs, pdf_config)
+        assert result["total"] == 2
+        assert result["succeeded"] == 2
+        assert result["failed"] == 0
+        for r in result["results"]:
+            assert r["status"] == "ok"
+            assert r["libreoffice_exit_code"] == 0
+
+    def test_continues_on_error(self, sample_docx, tmp_path, pdf_config):
+        from pdf_mcp.editor import office_to_pdfs_batch
+
+        jobs = [
+            {
+                "source": str(tmp_path / "missing.docx"),
+                "output_path": str(tmp_path / "x.pdf"),
+            },
+            {
+                "source": sample_docx,
+                "output_path": str(tmp_path / "good.pdf"),
+            },
+        ]
+        result = office_to_pdfs_batch(jobs, pdf_config)
+        assert result["total"] == 2
+        assert result["succeeded"] == 1
+        assert result["failed"] == 1
+        assert result["results"][0]["status"] == "error"
+        assert result["results"][1]["status"] == "ok"

@@ -107,10 +107,15 @@ def _build_runner(
         return _wrap_single(editor.compress_pdf, params, pdf_config)
     if operation == "compress_pdfs_batch":
         return _wrap_batch(editor.compress_pdfs_batch, params, pdf_config)
+    if operation == "office_to_pdf":
+        return _wrap_single(editor.office_to_pdf, params, pdf_config)
+    if operation == "office_to_pdfs_batch":
+        return _wrap_batch(editor.office_to_pdfs_batch, params, pdf_config)
 
     raise ValueError(
         f"unknown operation: {operation!r}. Supported: "
-        f"ocr_pdf, ocr_pdfs_batch, compress_pdf, compress_pdfs_batch."
+        f"ocr_pdf, ocr_pdfs_batch, compress_pdf, compress_pdfs_batch, "
+        f"office_to_pdf, office_to_pdfs_batch."
     )
 
 
@@ -143,6 +148,8 @@ def register_jobs_tools(mcp: FastMCP, pdf_config: PDFConfig) -> None:
           - "compress_pdf": {source, output_path, quality?, overwrite?}
           - "compress_pdfs_batch": {jobs, quality?, overwrite?,
                                     continue_on_error?}
+          - "office_to_pdf": {source, output_path, overwrite?}
+          - "office_to_pdfs_batch": {jobs, overwrite?, continue_on_error?}
 
         Windows paths inside `params` (top-level or inside jobs[]) are
         auto-translated, just like sync tools.

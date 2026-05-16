@@ -315,6 +315,14 @@ Removes expired or all cache entries. Use when cached content is stale or to fre
 "Clear expired PDF cache entries"
 ```
 
+### `pdf_active_session` — Show Active Session
+
+Reports info about the live MCP session connected to this server: session_id, request_id, transport, the client's name/version from the MCP `initialize` handshake, and the negotiated protocol version. Useful for confirming the connection is live or identifying which client is talking to the server.
+
+```
+"Show the active pdf-mcp session"
+```
+
 ## Example Workflow
 
 For a large document (e.g., a 200-page annual report):

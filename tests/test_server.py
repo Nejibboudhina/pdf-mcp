@@ -16,6 +16,8 @@ from pdf_mcp.server import (
     _resolve_path,
     _python_search,
     _rrf_fuse,
+    mcp,
+    pdf_active_session,
     pdf_info,
     pdf_read_pages,
     pdf_read_all,
@@ -856,6 +858,35 @@ class TestPdfCacheClear:
 
         assert "cleared_files" in result
         assert isinstance(result["cleared_files"], int)
+
+
+class TestPdfActiveSession:
+    """Tests for pdf_active_session tool."""
+
+    def test_direct_call_reports_inactive(self):
+        """Calling the tool function directly (no MCP context) reports inactive."""
+        result = pdf_active_session()
+
+        assert result["active"] is False
+        assert result["server_name"] == "pdf-mcp"
+
+    def test_via_mcp_client_reports_active(self):
+        """Invoking the tool through an in-memory MCP client surfaces live IDs."""
+        import asyncio
+        from fastmcp import Client
+
+        async def run() -> dict:
+            async with Client(mcp) as client:
+                response = await client.call_tool("pdf_active_session", {})
+                return response.data
+
+        result = asyncio.run(run())
+
+        assert result["active"] is True
+        assert isinstance(result["session_id"], str) and result["session_id"]
+        assert result["server_name"] == "pdf-mcp"
+        assert "client" in result
+        assert "protocol_version" in result
 
 
 class TestToolIntegration:

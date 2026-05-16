@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- `pdf_active_session` — new MCP tool that reports information about the live MCP session connected to this server. Returns the session_id, request_id, client_id, transport, server name, the client's name/version from the MCP `initialize` handshake, and the negotiated protocol version. Useful for clients that want to confirm the connection is live or identify which session is in use. When called outside an active request (e.g. directly in tests) it returns `{"active": False, "server_name": "pdf-mcp"}`.
+
 ## [1.10.0] - 2026-05-03
 ### Added
 - `pdf_search` gains `granularity="section"` parameter — returns matching *sections* instead of pages, ranked by BM25 over section text. Section boundaries come from the PDF's TOC when present (~95% of academic PDFs); otherwise from a new 7-signal heuristic detector that combines font-face delta, bold detection, vertical whitespace gap, top-of-page position, heading regex, capitalization, and line length. Default `granularity="page"` preserves existing behaviour byte-for-byte. Response shape: `{"sections": [{"section_id", "title", "start_page", "end_page", "score"}], "search_mode": "section", "total_sections": int}`.

@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 import pymupdf
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
 from fastmcp.utilities.types import Image
 
 from .cache import PDFCache
@@ -1251,6 +1251,51 @@ def pdf_render_pages(
 
     finally:
         doc.close()
+
+
+# ============================================================================
+# Tool 9: pdf_active_session - Report info about the live MCP session
+# ============================================================================
+
+
+@mcp.tool()
+def pdf_active_session(ctx: Context | None = None) -> dict[str, Any]:
+    """
+    Report information about the active MCP session connected to this server.
+
+    Useful for clients that want to confirm the connection is live, identify
+    which session is in use, or display the connected client's name/version.
+
+    Returns:
+        - active: True when called within an MCP request, False otherwise
+        - session_id, request_id, client_id, transport: live session identifiers
+        - client: {name, version} from the MCP initialize handshake
+        - protocol_version: negotiated MCP protocol version
+        - server_name: name of this pdf-mcp instance
+    """
+    if ctx is None:
+        return {"active": False, "server_name": mcp.name}
+
+    result: dict[str, Any] = {
+        "active": True,
+        "session_id": ctx.session_id,
+        "request_id": ctx.request_id,
+        "client_id": ctx.client_id,
+        "transport": str(ctx.transport) if ctx.transport is not None else None,
+        "server_name": mcp.name,
+    }
+
+    client_params = getattr(ctx.session, "client_params", None)
+    if client_params is not None:
+        client_info = getattr(client_params, "clientInfo", None)
+        if client_info is not None:
+            result["client"] = {
+                "name": getattr(client_info, "name", None),
+                "version": getattr(client_info, "version", None),
+            }
+        result["protocol_version"] = getattr(client_params, "protocolVersion", None)
+
+    return result
 
 
 # ============================================================================
